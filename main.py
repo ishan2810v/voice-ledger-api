@@ -1,15 +1,41 @@
-from fastapi import FastAPI
+import sqlite3
+
+from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
 app = FastAPI()
 
-class LedgerEntry(BaseModel):
+class LedgerEntryCreate(BaseModel):
     customer: str
     item: str
     amount_inr: int
     is_paid: bool = False
 
+class LedgerEntry(LedgerEntryCreate):
+    id: int
+
 ledger = []
+
+def get_db():
+    conn = sqlite3.connect("ledger.db")
+    conn.row_factory = sqlite3.Row
+    return conn
+
+def init_db():
+    conn = get_db()
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS entries (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            customer TEXT NOT NULL,
+            item TEXT NOT NULL,
+            amount_inr INTEGER NOT NULL,
+            is_paid INTEGER DEFAULT 0
+        )
+    """)
+    conn.commit()
+    conn.close()
+
+init_db()
 
 @app.get("/")
 def home():
@@ -19,29 +45,67 @@ def home():
 def sample():
     return {"customer": "Ramesh", "amount_inr": 120}
 
+next_id = 1
+
 @app.post("/entries")
-def add_entry(entry: LedgerEntry):
-    ledger.append(entry)
-    return {"message": "Entry added", "entry": entry}
+def add_entry(entry: LedgerEntryCreate):
+    conn = get_db()
+    cursor = conn.execute(
+        "INSERT INTO entries (customer, item, amount_inr, is_paid) VALUES (?, ?, ?, ?)",
+        (entry.customer, entry.item, entry.amount_inr, int(entry.is_paid))
+    )
+    new_id = cursor.lastrowid
+    conn.commit()
+    conn.close()
+    return {"message": "Entry added", "entry": {"id": new_id, **entry.model_dump()}}
 
 @app.get("/entries")
 def get_entries():
-    return {"count": len(ledger), "entries": ledger}
+    conn = get_db()
+    rows = conn.execute("SELECT * FROM entries").fetchall()
+    conn.close()
+    entries = [dict(row) for row in rows]
+    return {"count": len(entries), "entries": entries}
 
 @app.get("/entries/unpaid")
 def get_unpaid_entries():
-    unpaid = []
-    total_due = 0
-    for val in ledger:
-        if val.is_paid == False:
-            unpaid.append(val)
-            total_due += val.amount_inr
+    conn = get_db()
+    rows = conn.execute("SELECT * FROM entries WHERE is_paid = 0").fetchall()
+    conn.close()
+    unpaid = [dict(row) for row in rows]
+    total_due = sum(entry["amount_inr"] for entry in unpaid)
     return {"unpaid": unpaid, "total_due": total_due}
 
 @app.get("/entries/{customer_name}")
 def get_customer_entries(customer_name: str):
-    matches = []
-    for val in ledger:
-        if val.customer.lower() == customer_name.lower():
-            matches.append(val)
+    conn = get_db()
+    rows = conn.execute(
+        "SELECT * FROM entries WHERE LOWER(customer) = LOWER(?)",
+        (customer_name,)
+    ).fetchall()
+    conn.close()
+    matches = [dict(row) for row in rows]
     return {"customer": customer_name, "entries": matches}
+
+@app.patch("/entries/{entry_id}/pay")
+def mark_paid(entry_id: int):
+    conn = get_db()
+    cursor = conn.execute(
+        "UPDATE entries SET is_paid = 1 WHERE id = ?",
+        (entry_id,)
+    )
+    conn.commit()
+    if cursor.rowcount == 0:
+        conn.close()
+        raise HTTPException(status_code=404, detail=f"Entry {entry_id} not found")
+    row = conn.execute("SELECT * FROM entries WHERE id = ?", (entry_id,)).fetchone()
+    conn.close()
+    return {"message": "Marked as paid", "entry": dict(row)}
+
+@app.delete("/entries/{entry_id}")
+def delete_entry(entry_id: int):
+    for val in ledger:
+        if val.id == entry_id:
+            ledger.remove(val)
+            return {"message": "Entry deleted", "entry": val}
+    raise HTTPException(status_code=404, detail=f"Entry {entry_id} not found")
