@@ -22,6 +22,9 @@ class LedgerEntryCreate(BaseModel):
 class LedgerEntry(LedgerEntryCreate):
     id: int
 
+class VoiceEntryInput(BaseModel):
+    text: str
+
 def get_db():
     conn = sqlite3.connect("ledger.db")
     conn.row_factory = sqlite3.Row
