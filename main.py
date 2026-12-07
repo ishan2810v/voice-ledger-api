@@ -1,9 +1,17 @@
 import sqlite3
 
 from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 app = FastAPI()
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 class LedgerEntryCreate(BaseModel):
     customer: str
@@ -13,8 +21,6 @@ class LedgerEntryCreate(BaseModel):
 
 class LedgerEntry(LedgerEntryCreate):
     id: int
-
-ledger = []
 
 def get_db():
     conn = sqlite3.connect("ledger.db")
@@ -44,8 +50,6 @@ def home():
 @app.get("/sample")
 def sample():
     return {"customer": "Ramesh", "amount_inr": 120}
-
-next_id = 1
 
 @app.post("/entries")
 def add_entry(entry: LedgerEntryCreate):
@@ -104,8 +108,13 @@ def mark_paid(entry_id: int):
 
 @app.delete("/entries/{entry_id}")
 def delete_entry(entry_id: int):
-    for val in ledger:
-        if val.id == entry_id:
-            ledger.remove(val)
-            return {"message": "Entry deleted", "entry": val}
-    raise HTTPException(status_code=404, detail=f"Entry {entry_id} not found")
+    conn = get_db()
+    cursor = conn.execute(
+        "DELETE FROM entries WHERE id = ?",
+        (entry_id,)
+    )
+    conn.commit()
+    conn.close()
+    if cursor.rowcount == 0:
+        raise HTTPException(status_code=404, detail=f"Entry {entry_id} not found")
+    return {"message": f"Entry {entry_id} deleted"}
